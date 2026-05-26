@@ -1,0 +1,9 @@
+# Belt-and-suspenders for `clawhub skill publish`.
+# .gitignore is honored too, but the known issue openclaw#32169 has shown that
+# .git/ can slip through under some conditions — be explicit here.
+
+.git/
+config.json
+__pycache__/
+*.pyc
+.DS_Store

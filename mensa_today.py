@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Mensa-Today: print today's canteen menu from the public OpenMensa API.
+
+First run (no canteen configured): pass `--setup <city>` to discover canteens
+in that city, then pick one. The choice is cached in config.json next to this
+script. Subsequent runs query the cached canteen unless overridden.
+"""
+import argparse
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from datetime import date as _date
+
+API = "https://openmensa.org/api/v2"
+TIMEOUT = 10
+VERSION = "0.1.0"
+USER_AGENT = f"mensa-today-openclaw-skill/{VERSION} (+https://openmensa.org)"
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+VEG_HINTS = ("vegan",)
+VEGGIE_HINTS = ("vegetarisch", "vegetarian")
+
+
+def http_get_json(url: str):
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        return json.load(resp)
+
+
+def load_config() -> dict:
+    if not os.path.exists(CONFIG_PATH):
+        return {}
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_config(cfg: dict) -> None:
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def fetch_canteens_for_city(city: str) -> list:
+    """Page through /canteens; prefer exact city match, fall back to substring."""
+    exact, fuzzy, page = [], [], 1
+    needle = city.strip().lower()
+    while True:
+        data = http_get_json(f"{API}/canteens?page={page}&limit=100")
+        if not data:
+            break
+        for c in data:
+            city_field = (c.get("city") or "").strip().lower()
+            name_field = (c.get("name") or "").strip().lower()
+            entry = {"id": c["id"], "name": c["name"], "city": c.get("city", "")}
+            if city_field == needle:
+                exact.append(entry)
+            elif needle and (needle in city_field or needle in name_field):
+                fuzzy.append(entry)
+        if len(data) < 100:
+            break
+        page += 1
+    return exact if exact else fuzzy[:50]
+
+
+def setup(city: str) -> int:
+    print(f"Searching canteens in '{city}' via OpenMensa...")
+    try:
+        canteens = fetch_canteens_for_city(city)
+    except Exception as e:
+        print(f"API error while listing canteens: {e}")
+        return 1
+    if not canteens:
+        print(f"No canteens found for city '{city}'. Check the spelling on openmensa.org.")
+        return 1
+
+    print(f"Found {len(canteens)} canteen(s):")
+    for i, c in enumerate(canteens, 1):
+        print(f"  [{i}] {c['name']} (id={c['id']})")
+    print("Enter the number to select one (or 'all' to save them all as aliases):")
+    try:
+        choice = input("> ").strip().lower()
+    except EOFError:
+        print("No input. Aborted.")
+        return 1
+
+    aliases = {}
+    if choice == "all":
+        default = canteens[0]
+        for c in canteens:
+            aliases[c["name"].lower()] = c["id"]
+    else:
+        try:
+            idx = int(choice) - 1
+            default = canteens[idx]
+        except (ValueError, IndexError):
+            print("Invalid selection.")
+            return 1
+        aliases[default["name"].lower()] = default["id"]
+
+    cfg = {
+        "city": city,
+        "default": {"id": default["id"], "name": default["name"]},
+        "aliases": aliases,
+    }
+    save_config(cfg)
+    print(f"Saved {len(aliases)} canteen(s). Default: {default['name']} (id={default['id']}).")
+    return 0
+
+
+def resolve_canteen_id(cfg: dict, query: str | None) -> int | None:
+    if not cfg:
+        return None
+    if not query:
+        return cfg.get("default", {}).get("id")
+    q = query.strip().lower()
+    aliases = cfg.get("aliases", {})
+    if q in aliases:
+        return aliases[q]
+    for name, cid in aliases.items():
+        if q in name:
+            return cid
+    return None
+
+
+def format_menu(meals: list, on_date: str) -> str:
+    if not meals:
+        return f"No dishes listed for {on_date} (closed / weekend / holiday?)."
+    lines = [f"{on_date} - Menu (student price)"]
+    for m in meals:
+        price = m.get("prices", {}).get("students")
+        price_str = f"{price:.2f} EUR" if isinstance(price, (int, float)) else "n/a"
+        notes = [n.lower() for n in m.get("notes", [])]
+        tags = []
+        if any(h in n for n in notes for h in VEG_HINTS):
+            tags.append("vegan")
+        elif any(h in n for n in notes for h in VEGGIE_HINTS):
+            tags.append("vegetarian")
+        tag_str = f" ({', '.join(tags)})" if tags else ""
+        lines.append(f"- {m['name']} - {price_str}{tag_str}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Today's canteen menu via OpenMensa.")
+    parser.add_argument("query", nargs="*", help="Canteen name (substring match against saved aliases).")
+    parser.add_argument("--setup", metavar="CITY", help="Discover and save canteens in CITY.")
+    parser.add_argument("--date", metavar="YYYY-MM-DD", help="Query a specific date instead of today.")
+    args = parser.parse_args()
+
+    if args.setup:
+        return setup(args.setup)
+
+    cfg = load_config()
+    if not cfg:
+        print("No canteen configured yet. Run:  mensa_today.py --setup \"<city>\"")
+        return 1
+
+    query = " ".join(args.query) if args.query else None
+    cid = resolve_canteen_id(cfg, query)
+    if cid is None:
+        available = ", ".join(cfg.get("aliases", {}).keys()) or "(none)"
+        print(f"No canteen matched '{query}'. Available: {available}")
+        return 1
+
+    if args.date:
+        try:
+            on_date = _date.fromisoformat(args.date).isoformat()
+        except ValueError:
+            print(f"Invalid --date '{args.date}'. Expected format: YYYY-MM-DD.")
+            return 1
+    else:
+        on_date = _date.today().isoformat()
+    url = f"{API}/canteens/{cid}/days/{urllib.parse.quote(on_date)}/meals"
+    try:
+        meals = http_get_json(url)
+    except Exception as e:
+        print(f"API error: {e}")
+        return 1
+
+    print(format_menu(meals, on_date))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

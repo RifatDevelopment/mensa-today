@@ -1,0 +1,9 @@
+# User‑specific configuration (city → canteen mapping)
+config.json
+
+# Python cache / compiled files
+__pycache__/
+*.pyc
+
+# Optional local test script
+#test.sh
