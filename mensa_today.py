@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """Mensa-Today: print today's canteen menu from the public OpenMensa API.
 
-First run (no canteen configured): pass `--setup <city>` to discover canteens
-in that city, then pick one. The choice is cached in config.json next to this
-script. Subsequent runs query the cached canteen unless overridden.
+Setup is non-interactive: `--setup <city>` discovers and saves ALL canteens in
+that city as aliases. The first canteen becomes the default; override with
+`--default <substring>`. Subsequent runs query the default canteen, or any
+saved canteen by substring (special characters are normalised, so a query like
+"Otto Hahn" matches a canteen named "Mensa Otto-Hahn-Straße").
+
+External endpoints:
+  GET https://openmensa.org/api/v2/canteens?page=N
+  GET https://openmensa.org/api/v2/canteens/{id}/days/{date}/meals
+No credentials are sent.
 """
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -15,12 +23,21 @@ from datetime import date as _date
 
 API = "https://openmensa.org/api/v2"
 TIMEOUT = 10
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 USER_AGENT = f"mensa-today-openclaw-skill/{VERSION} (+https://openmensa.org)"
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 VEG_HINTS = ("vegan",)
 VEGGIE_HINTS = ("vegetarisch", "vegetarian")
+
+
+def normalize(s: str) -> str:
+    """Lowercase and replace non-word characters with spaces, collapsing whitespace.
+
+    Lets queries like "otto hahn" match canteens like "Mensa Otto-Hahn-Straße".
+    """
+    s = re.sub(r"\W+", " ", s.lower(), flags=re.UNICODE)
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def http_get_json(url: str):
@@ -70,7 +87,20 @@ def fetch_canteens_for_city(city: str) -> list:
     return exact if exact else fuzzy[:50]
 
 
-def setup(city: str) -> int:
+def find_canteen_by_substring(canteens: list, needle: str):
+    """Return the first canteen whose normalised name contains the normalised needle."""
+    if not needle:
+        return None
+    needle_norm = normalize(needle)
+    if not needle_norm:
+        return None
+    for c in canteens:
+        if needle_norm in normalize(c["name"]):
+            return c
+    return None
+
+
+def setup(city: str, default_substring) -> int:
     print(f"Searching canteens in '{city}' via OpenMensa...")
     try:
         canteens = fetch_canteens_for_city(city)
@@ -81,29 +111,20 @@ def setup(city: str) -> int:
         print(f"No canteens found for city '{city}'. Check the spelling on openmensa.org.")
         return 1
 
-    print(f"Found {len(canteens)} canteen(s):")
-    for i, c in enumerate(canteens, 1):
-        print(f"  [{i}] {c['name']} (id={c['id']})")
-    print("Enter the number to select one (or 'all' to save them all as aliases):")
-    try:
-        choice = input("> ").strip().lower()
-    except EOFError:
-        print("No input. Aborted.")
-        return 1
+    # Always save all canteens as aliases — every canteen in the city stays queryable.
+    aliases = {c["name"].lower(): c["id"] for c in canteens}
 
-    aliases = {}
-    if choice == "all":
+    # Default: --default substring match wins, otherwise the first canteen.
+    default = None
+    if default_substring:
+        default = find_canteen_by_substring(canteens, default_substring)
+        if not default:
+            print(
+                f"Warning: --default '{default_substring}' matched no canteen in {city}. "
+                f"Using first canteen as default."
+            )
+    if not default:
         default = canteens[0]
-        for c in canteens:
-            aliases[c["name"].lower()] = c["id"]
-    else:
-        try:
-            idx = int(choice) - 1
-            default = canteens[idx]
-        except (ValueError, IndexError):
-            print("Invalid selection.")
-            return 1
-        aliases[default["name"].lower()] = default["id"]
 
     cfg = {
         "city": city,
@@ -111,22 +132,41 @@ def setup(city: str) -> int:
         "aliases": aliases,
     }
     save_config(cfg)
-    print(f"Saved {len(aliases)} canteen(s). Default: {default['name']} (id={default['id']}).")
+    print(
+        f"Saved {len(aliases)} canteen(s) for {city}. "
+        f"Default: {default['name']} (id={default['id']})."
+    )
+    print("All canteens in this city are now queryable by name substring.")
     return 0
 
 
-def resolve_canteen_id(cfg: dict, query: str | None) -> int | None:
+def resolve_canteen_id(cfg: dict, query):
     if not cfg:
         return None
     if not query:
-        return cfg.get("default", {}).get("id")
-    q = query.strip().lower()
+        d = cfg.get("default", {}).get("id")
+        try:
+            return int(d) if d is not None else None
+        except (TypeError, ValueError):
+            return None
+    q_norm = normalize(query)
+    if not q_norm:
+        return None
     aliases = cfg.get("aliases", {})
-    if q in aliases:
-        return aliases[q]
+    # 1) Exact normalised match
     for name, cid in aliases.items():
-        if q in name:
-            return cid
+        if normalize(name) == q_norm:
+            try:
+                return int(cid)
+            except (TypeError, ValueError):
+                return None
+    # 2) Substring match (normalised)
+    for name, cid in aliases.items():
+        if q_norm in normalize(name):
+            try:
+                return int(cid)
+            except (TypeError, ValueError):
+                return None
     return None
 
 
@@ -150,17 +190,38 @@ def format_menu(meals: list, on_date: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Today's canteen menu via OpenMensa.")
-    parser.add_argument("query", nargs="*", help="Canteen name (substring match against saved aliases).")
-    parser.add_argument("--setup", metavar="CITY", help="Discover and save canteens in CITY.")
-    parser.add_argument("--date", metavar="YYYY-MM-DD", help="Query a specific date instead of today.")
+    parser.add_argument(
+        "query",
+        nargs="*",
+        help="Canteen name (substring match against saved aliases).",
+    )
+    parser.add_argument(
+        "--setup",
+        metavar="CITY",
+        help="Discover and save all canteens in CITY (non-interactive).",
+    )
+    parser.add_argument(
+        "--default",
+        metavar="SUBSTRING",
+        help="With --setup: which canteen to set as default (substring match). "
+        "Default: first canteen returned by OpenMensa.",
+    )
+    parser.add_argument(
+        "--date",
+        metavar="YYYY-MM-DD",
+        help="Query a specific date instead of today.",
+    )
     args = parser.parse_args()
 
     if args.setup:
-        return setup(args.setup)
+        return setup(args.setup, args.default)
+
+    if args.default:
+        print("--default has no effect without --setup. Ignoring.")
 
     cfg = load_config()
     if not cfg:
-        print("No canteen configured yet. Run:  mensa_today.py --setup \"<city>\"")
+        print('No canteen configured yet. Run:  mensa_today.py --setup "<city>"')
         return 1
 
     query = " ".join(args.query) if args.query else None

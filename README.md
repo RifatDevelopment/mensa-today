@@ -37,25 +37,25 @@ The reply lists dishes with student prices and tags vegan/vegetarian items:
 - Soup - 1.80 EUR (vegan)
 ```
 
-## First-run setup
+## First-run setup (non-interactive)
 
-The skill pages through OpenMensa's full canteen list, filters by the city you give it, and asks you to pick a default canteen. The choice is cached in a local `config.json` next to the script and is never sent anywhere.
+The skill pages through OpenMensa's full canteen list, filters by the city you give it, and saves **every canteen in that city** as an alias. The first canteen becomes the default; override with `--default <substring>`. The result is cached in a local `config.json` next to the script and is never sent anywhere.
 
 ```bash
-python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py --setup "Magdeburg"
+# Simplest form — first canteen in the city becomes default
+python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py --setup "<your-city>"
+
+# Pick a specific default at setup time (substring match)
+python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py --setup "Magdeburg" --default "UniCampus"
 ```
 
 ```
-Found 3 canteen(s):
-  [1] Mensa UniCampus (id=109)
-  [2] Mensa Herrenkrug (id=110)
-  [3] Cafeteria UniCampus (id=111)
-Enter the number to select one (or 'all' to save them all as aliases):
-> 1
-Saved 1 canteen(s). Default: Mensa UniCampus (id=109).
+Searching canteens in 'Magdeburg' via OpenMensa...
+Saved 3 canteen(s) for Magdeburg. Default: Mensa UniCampus (id=109).
+All canteens in this city are now queryable by name substring.
 ```
 
-Re-run `--setup` any time to change city or canteen.
+Re-run `--setup` any time to switch city.
 
 ## CLI usage (advanced / debugging)
 
@@ -65,14 +65,21 @@ The script can be called directly. Useful for testing without going through the 
 # Today's menu for the default canteen
 python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py
 
-# Pick a saved canteen by substring
-python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py "unicampus"
+# Any canteen in your configured city by name substring
+python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py "UniCampus"
+python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py "Herrenkrug"
 
 # A different date
 python3 ~/.openclaw/workspace/skills/mensa-today/mensa_today.py --date 2026-06-01
 ```
 
+Substring matching is **normalised** — `-`, `,`, `.` are treated as spaces, so a query like *"Otto Hahn"* matches a canteen named *"Mensa Otto-Hahn-Straße"*.
+
 Vegan/vegetarian tags are derived heuristically from the meal's `notes` array — OpenMensa does not expose dedicated flags, so detection depends on the canteen labelling its dishes.
+
+## Upgrading from 0.1.0
+
+0.1.0 only saved the *one* canteen you picked at the interactive prompt. After upgrading, re-run `--setup` once so every canteen in your city becomes queryable.
 
 ## Network egress
 
@@ -83,7 +90,7 @@ Outbound HTTPS to `openmensa.org` only. No credentials, no telemetry, no user da
 | `https://openmensa.org/api/v2/canteens?page=N`       | GET    | none      |
 | `https://openmensa.org/api/v2/canteens/{id}/days/{date}/meals` | GET | none |
 
-A `User-Agent: mensa-today-openclaw-skill/0.1.0` header is sent with every request so OpenMensa can identify and contact this client if needed.
+A `User-Agent: mensa-today-openclaw-skill/0.1.1` header is sent with every request so OpenMensa can identify and contact this client if needed.
 
 ## Trust
 

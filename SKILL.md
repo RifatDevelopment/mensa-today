@@ -1,7 +1,7 @@
 ---
 name: mensa-today
-description: Returns today's lunch menu of a German university canteen via the public OpenMensa API (no API key). First run needs a one-time city/canteen setup.
-version: 0.1.0
+description: Returns today's lunch menu of a German university canteen via the public OpenMensa API (no API key). One-time non-interactive setup picks a city; afterwards every canteen in that city is queryable by name substring.
+version: 0.1.1
 metadata:
   openclaw:
     homepage: "https://openmensa.org"
@@ -41,30 +41,27 @@ Returns the daily menu of a German university canteen, sourced from the public O
 
 Trigger this skill when the user asks for today's (or another day's) canteen / "Mensa" menu, e.g. *"What's for lunch at the Mensa today?"* or *"Mensaplan heute"*.
 
-## Setup (one-time)
+## Agent flow
 
-The skill stores a local `config.json` next to the script with the user's chosen canteen(s). On first use, run:
+1. **No config yet?** Ask the user for a city. Optionally ask if they have a favourite canteen in that city — used as the default for queries without a specific canteen.
+2. **Run setup (non-interactive):**
+   ```bash
+   python3 {baseDir}/mensa_today.py --setup "<city>"
+   # or, with a preferred default:
+   python3 {baseDir}/mensa_today.py --setup "<city>" --default "<favourite canteen substring>"
+   ```
+   All canteens in that city are saved as aliases; one of them is marked as default.
+3. **Menu queries:**
+   ```bash
+   python3 {baseDir}/mensa_today.py                       # default canteen, today
+   python3 {baseDir}/mensa_today.py "UniCampus"           # any canteen in the city, by name substring
+   python3 {baseDir}/mensa_today.py "Otto Hahn" --date 2026-06-02
+   ```
+   Substring matching is normalised — special characters (`-`, `,`, `.`) are ignored, so a query like *"Otto Hahn"* matches a canteen named *"Mensa Otto-Hahn-Straße"*.
+4. **"No canteen matched"?** The query did not resolve to any saved alias. Show the user the available aliases (the script prints them) and offer to re-run `--setup` for a different city.
 
-```bash
-python3 {baseDir}/mensa_today.py --setup "<city>"
-```
+## Example output
 
-This pages through `/api/v2/canteens` on OpenMensa, lists every canteen in `<city>`, and asks the user to pick one (or save all as aliases). The result is written to `{baseDir}/config.json` (gitignored).
-
-## Usage
-
-```bash
-# Today's menu for the default canteen
-python3 {baseDir}/mensa_today.py
-
-# A specific canteen by name (substring match against saved aliases)
-python3 {baseDir}/mensa_today.py "UniCampus Magdeburg"
-
-# A different date
-python3 {baseDir}/mensa_today.py --date 2026-06-01
-```
-
-Output:
 ```
 2026-05-26 - Menu (student price)
 - Spaghetti Bolognese - 2.80 EUR
@@ -74,10 +71,10 @@ Output:
 
 ## Network egress
 
-The skill makes outbound HTTPS calls to `openmensa.org` only. No other hosts. No credentials, no user data sent.
+Outbound HTTPS to `openmensa.org` only. No credentials, no telemetry, no user data sent. The user's city and canteen choice stay in a local `config.json` next to the script.
 
 ## Files
 
 - `mensa_today.py` — entry point (no third-party deps, stdlib only)
-- `config.json` — created on first `--setup`, holds chosen canteen ids (gitignored)
+- `config.json` — created on first `--setup`, holds chosen canteen ids (gitignored, never uploaded)
 - `README.md`, `LICENSE.md`
