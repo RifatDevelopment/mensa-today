@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mensa-Today: print today's canteen menu from the public OpenMensa API.
+"""Mensa: print today's canteen menu from the public OpenMensa API.
 
 Setup is non-interactive: `--setup <city>` discovers and saves ALL canteens in
 that city as aliases. The first canteen becomes the default; override with
@@ -23,12 +23,27 @@ from datetime import date as _date
 
 API = "https://openmensa.org/api/v2"
 TIMEOUT = 10
-VERSION = "0.1.1"
-USER_AGENT = f"mensa-today-openclaw-skill/{VERSION} (+https://openmensa.org)"
+VERSION = "1.1.0"
+USER_AGENT = f"mensa-openclaw-skill/{VERSION} (+https://openmensa.org)"
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 VEG_HINTS = ("vegan",)
 VEGGIE_HINTS = ("vegetarisch", "vegetarian")
+SIDE_CATEGORY_HINTS = ("beilage",)
+HIDDEN_NAME_HINTS = ("restproduktion",)
+
+
+def is_hidden_meal(meal: dict) -> bool:
+    """True if the meal is a side (Beilage) or otherwise not a real lunch dish.
+
+    Sides are detected via the category ('beilage' substring), the leftover/Reste
+    bucket ('Tagesrestproduktion') via the name.
+    """
+    category = (meal.get("category") or "").lower()
+    if any(hint in category for hint in SIDE_CATEGORY_HINTS):
+        return True
+    name = (meal.get("name") or "").lower()
+    return any(hint in name for hint in HIDDEN_NAME_HINTS)
 
 
 def normalize(s: str) -> str:
@@ -98,6 +113,22 @@ def find_canteen_by_substring(canteens: list, needle: str):
         if needle_norm in normalize(c["name"]):
             return c
     return None
+
+
+def list_canteens(city: str) -> int:
+    print(f"Searching canteens in '{city}' via OpenMensa...")
+    try:
+        canteens = fetch_canteens_for_city(city)
+    except Exception as e:
+        print(f"API error while listing canteens: {e}")
+        return 1
+    if not canteens:
+        print(f"No canteens found for city '{city}'. Check the spelling on openmensa.org.")
+        return 1
+    print(f"Found {len(canteens)} canteen(s) in {city}:")
+    for c in canteens:
+        print(f"- {c['name']} (id={c['id']})")
+    return 0
 
 
 def setup(city: str, default_substring) -> int:
@@ -196,6 +227,12 @@ def main() -> int:
         help="Canteen name (substring match against saved aliases).",
     )
     parser.add_argument(
+        "--list",
+        dest="list_city",
+        metavar="CITY",
+        help="List all canteens in CITY without saving config (preview step).",
+    )
+    parser.add_argument(
         "--setup",
         metavar="CITY",
         help="Discover and save all canteens in CITY (non-interactive).",
@@ -212,6 +249,9 @@ def main() -> int:
         help="Query a specific date instead of today.",
     )
     args = parser.parse_args()
+
+    if args.list_city:
+        return list_canteens(args.list_city)
 
     if args.setup:
         return setup(args.setup, args.default)
@@ -246,6 +286,7 @@ def main() -> int:
         print(f"API error: {e}")
         return 1
 
+    meals = [m for m in meals if not is_hidden_meal(m)]
     print(format_menu(meals, on_date))
     return 0
 
